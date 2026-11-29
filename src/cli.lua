@@ -39,6 +39,7 @@ local function print_help()
 	print("Commands:")
 	print("  update                 Install latest release via installer script")
 	print("  trace                  Rewrite a traceback using a source map")
+	print("  deobf                  Deobfuscate supported Prometheus Lua payloads (Node.js 18+)")
 	print("  --version, -v          Print CLI version")
 	print("")
 	print("Obfuscation options:")
@@ -338,6 +339,32 @@ local function load_chunk(content, chunkName, environment)
 	return load(content, chunkName, "t", environment)
 end
 
+local function shell_quote(value)
+	value = tostring(value)
+	if package.config and package.config:sub(1, 1) == "\\" then
+		return '"' .. value:gsub('"', '""') .. '"'
+	end
+	return "'" .. value:gsub("'", "'\\''") .. "'"
+end
+
+local function run_deobf()
+	local source = debug.getinfo(2, "S").source:sub(2)
+	local root = source:match("^(.*[/\\])") or "./"
+	local script = root .. "../deobfuscator/bin/pdeobf.js"
+	local command = { "node", shell_quote(script) }
+	for i = 2, #arg do
+		command[#command + 1] = shell_quote(arg[i])
+	end
+	local fullCommand = table.concat(command, " ")
+	local ok = os.execute(fullCommand)
+	local success = type(ok) == "number" and ok == 0
+		or type(ok) == "boolean" and ok
+	if not success then
+		io.stderr:write("Deobfuscation failed. Ensure Node.js 18+ is installed and the input is a supported Prometheus Lua payload.\n")
+		os.exit(1)
+	end
+end
+
 local function run_trace()
 	if arg[2] == "--help" or arg[2] == "-h" then
 		print("Usage: prometheus-lua trace --map <file.map> <traceback.txt|->")
@@ -404,6 +431,10 @@ local function run_trace()
 end
 
 local function run_cli()
+	if arg[1] == "deobf" then
+		run_deobf()
+		return
+	end
 	if arg[1] == "trace" then
 		run_trace()
 		return
