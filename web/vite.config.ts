@@ -48,6 +48,11 @@ export default defineConfig(({ command }) => {
       format: "es",
       plugins: () => [prometheusLuaPlugin()],
     },
+    build: {
+      commonjsOptions: {
+        include: [/deobfuscator\/src/, /node_modules/],
+      },
+    },
     resolve: {
       alias: {
         "@": new URL("./src", import.meta.url).pathname,

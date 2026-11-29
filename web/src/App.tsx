@@ -1,4 +1,4 @@
-import { BookText, Check, Copy, Download, FileCode2, Loader2, Play, RotateCcw, Share2, Square, TriangleAlert } from "lucide-react"
+import { BookText, Check, Copy, Download, FileCode2, Loader2, Play, RotateCcw, Share2, Square, TriangleAlert, WandSparkles } from "lucide-react"
 
 // Inline GitHub mark (Lucide removed the branded `Github` icon in v1).
 function GithubMark({ className }: { className?: string }) {
@@ -43,7 +43,7 @@ print(message)
 `
 const WORKER_TIMEOUT_MS = 90_000
 
-type ActiveJob = "idle" | "obfuscate" | "run-input" | "run-output"
+type ActiveJob = "idle" | "obfuscate" | "run-input" | "run-output" | "deobfuscate"
 type SharePayload = {
   version: 1
   source: string
@@ -59,12 +59,12 @@ function createSeed() {
   return Math.floor(crypto.getRandomValues(new Uint32Array(1))[0] % 2147483646) + 1
 }
 
-function downloadLua(output: string) {
+function downloadLua(output: string, filename = "prometheus.obfuscated.lua") {
   const blob = new Blob([output], { type: "text/x-lua;charset=utf-8" })
   const url = URL.createObjectURL(blob)
   const link = document.createElement("a")
   link.href = url
-  link.download = "prometheus.obfuscated.lua"
+  link.download = filename
   link.click()
   URL.revokeObjectURL(url)
 }
@@ -118,6 +118,10 @@ async function sha256Hex(input: string): Promise<string> {
 }
 
 export default function App() {
+  const [activeTool, setActiveTool] = useState<"obfuscator" | "deobfuscator">("obfuscator")
+  const [deobfSource, setDeobfSource] = useState("")
+  const [deobfOutput, setDeobfOutput] = useState("")
+  const [deobfStatus, setDeobfStatus] = useState<string[]>([])
   const [source, setSource] = useState(initialSource)
   const [output, setOutput] = useState("")
   const [preset, setPreset] = useState<PresetName>("Medium")
@@ -133,6 +137,7 @@ export default function App() {
   const workerUrlRef = useRef<string>("")
   const autoShareLoadedRef = useRef(false)
   const pendingWorkerRejectsRef = useRef(new Set<(error: Error) => void>())
+  const deobfWorkerRef = useRef<Worker | null>(null)
 
   function rejectPendingWorkerRequests(message: string) {
     for (const reject of pendingWorkerRejectsRef.current) {
@@ -197,12 +202,15 @@ export default function App() {
     return () => {
       workerRef.current?.terminate()
       workerRef.current = null
+      deobfWorkerRef.current?.terminate()
+      deobfWorkerRef.current = null
     }
   }, [])
 
   const canExport = output.trim().length > 0
   const isBusy = activeJob !== "idle"
   const isObfuscating = activeJob === "obfuscate"
+  const isDeobfuscating = activeJob === "deobfuscate"
   const isRunningInput = activeJob === "run-input"
   const isRunningOutput = activeJob === "run-output"
   const docsHref = `${import.meta.env.BASE_URL}docs/index.html`
@@ -362,6 +370,59 @@ export default function App() {
     }
   }
 
+  async function deobfuscate() {
+    if (isBusy) return
+    if (!deobfSource.trim()) {
+      setDeobfStatus(["Paste a Prometheus-obfuscated Lua script first."])
+      return
+    }
+
+    setActiveJob("deobfuscate")
+    setDeobfOutput("")
+    setDeobfStatus(["Starting deobfuscation…"])
+    try {
+      const worker = new Worker(new URL("./worker/deobfuscator.worker.ts", import.meta.url), { type: "module" })
+      deobfWorkerRef.current?.terminate()
+      deobfWorkerRef.current = worker
+      const result = await new Promise<{ ok: boolean; code?: string; error?: string; notes?: string[]; warnings?: string[] }>((resolve, reject) => {
+        worker.onmessage = (event: MessageEvent) => {
+          const message = event.data
+          if (message.type === "progress") {
+            setDeobfStatus((current) => [...current.slice(-5), `${message.step}: ${message.event}`])
+          } else if (message.type === "result") {
+            resolve(message.result)
+          }
+        }
+        worker.onerror = (event) => reject(new Error(event.message || "Deobfuscator worker failed."))
+        worker.postMessage({ source: deobfSource })
+      })
+      worker.terminate()
+      deobfWorkerRef.current = null
+      if (!result.ok) throw new Error(result.error || "Deobfuscation failed.")
+      setDeobfOutput(result.code || "")
+      setDeobfStatus([
+        "Deobfuscation complete.",
+        ...(result.notes || []),
+        ...(result.warnings || []).map((warning) => `Warning: ${warning}`),
+      ])
+      toast.success("Deobfuscation complete")
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      setDeobfStatus((current) => [...current, `Error: ${message}`])
+      toast.error("Deobfuscation failed")
+    } finally {
+      deobfWorkerRef.current?.terminate()
+      deobfWorkerRef.current = null
+      setActiveJob("idle")
+    }
+  }
+
+  async function copyDeobfOutput() {
+    if (!deobfOutput.trim()) return
+    await navigator.clipboard.writeText(deobfOutput)
+    toast.success("Deobfuscated code copied")
+  }
+
   async function shareLink() {
     if (!lastObfuscation) {
       return
@@ -502,9 +563,13 @@ export default function App() {
               <div>
                 <h1 className="text-lg font-semibold leading-tight">Prometheus Playground</h1>
                 <p className="text-xs text-muted-foreground">
-                  In-browser Lua obfuscation powered by Prometheus by levno-710.
+                  In-browser Lua obfuscation and Prometheus deobfuscation.
                 </p>
               </div>
+            </div>
+            <div className="flex items-center gap-1 rounded-md border bg-background p-1">
+              <Button size="sm" variant={activeTool === "obfuscator" ? "default" : "ghost"} onClick={() => setActiveTool("obfuscator")} disabled={isBusy}>Obfuscator</Button>
+              <Button size="sm" variant={activeTool === "deobfuscator" ? "default" : "ghost"} onClick={() => setActiveTool("deobfuscator")} disabled={isBusy}><WandSparkles /> Deobfuscator</Button>
             </div>
             <div className="flex items-center gap-2 text-sm">
               <span className="text-xs text-muted-foreground">If you like this tool, leave a star on</span>
@@ -524,14 +589,22 @@ export default function App() {
                 Docs
                 <BookText className="size-3.5" />
               </a>
-              <Button onClick={isObfuscating ? stopCurrentJob : () => void obfuscate()} disabled={isBusy && !isObfuscating} className="min-w-32">
-                {isObfuscating ? <Loader2 className="animate-spin" /> : <Play />}
-                {isObfuscating ? "Stop" : "Obfuscate"}
-              </Button>
+              {activeTool === "obfuscator" ? (
+                <Button onClick={isObfuscating ? stopCurrentJob : () => void obfuscate()} disabled={isBusy && !isObfuscating} className="min-w-32">
+                  {isObfuscating ? <Loader2 className="animate-spin" /> : <Play />}
+                  {isObfuscating ? "Stop" : "Obfuscate"}
+                </Button>
+              ) : (
+                <Button onClick={() => void deobfuscate()} disabled={isBusy} className="min-w-32">
+                  {isDeobfuscating ? <Loader2 className="animate-spin" /> : <WandSparkles />}
+                  {isDeobfuscating ? "Deobfuscating…" : "Deobfuscate"}
+                </Button>
+              )}
             </div>
           </div>
         </header>
 
+        {activeTool === "obfuscator" ? (
         <section className="border-b bg-background">
           <div className="mx-auto grid w-full max-w-[1600px] gap-3 px-4 py-3 md:grid-cols-2 xl:grid-cols-[180px_160px_150px_210px_auto] xl:items-end">
             <div className="space-y-1.5">
@@ -627,7 +700,30 @@ export default function App() {
             ) : null}
           </div>
         </section>
+        ) : (
+          <section className="border-b bg-background px-4 py-3">
+            <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-3">
+              <p className="text-sm text-muted-foreground">
+                Recover readable Lua from supported Prometheus-obfuscated scripts. Processing runs locally in your browser.
+              </p>
+              <label className="inline-flex cursor-pointer items-center rounded-md border bg-card px-3 py-2 text-xs font-medium hover:bg-accent">
+                Load Lua file
+                <input
+                  type="file"
+                  accept=".lua,.txt,text/plain"
+                  className="sr-only"
+                  onChange={(event) => {
+                    const file = event.currentTarget.files?.[0]
+                    if (file) void file.text().then((text) => { setDeobfSource(text); setDeobfOutput(""); setDeobfStatus([`Loaded ${file.name}`]) })
+                    event.currentTarget.value = ""
+                  }}
+                />
+              </label>
+            </div>
+          </section>
+        )}
 
+        {activeTool === "obfuscator" ? (
         <section className="mx-auto grid min-h-0 w-full max-w-[1600px] flex-1 gap-3 overflow-hidden px-4 py-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_340px]">
           <CodeEditor
             label="Lua input"
@@ -672,6 +768,25 @@ export default function App() {
             </ScrollArea>
           </aside>
         </section>
+        ) : (
+          <section className="mx-auto grid min-h-0 w-full max-w-[1600px] flex-1 gap-3 overflow-hidden px-4 py-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_300px]">
+            <CodeEditor label="Obfuscated Lua input" value={deobfSource} onChange={setDeobfSource} className="max-h-[560px] xl:max-h-none" />
+            <CodeEditor label="Readable Lua output" value={deobfOutput} readOnly className="max-h-[560px] xl:max-h-none" />
+            <aside className="flex min-h-0 min-w-0 max-h-[280px] flex-col overflow-hidden rounded-md border bg-card xl:max-h-none">
+              <div className="flex items-center justify-between gap-2 px-3 py-2 text-xs font-medium text-muted-foreground">
+                <span>Deobfuscation</span>
+                <div className="flex gap-1">
+                  <Button variant="outline" size="sm" className="h-7 px-2 text-xs" onClick={copyDeobfOutput} disabled={!deobfOutput.trim()}><Copy /> Copy</Button>
+                  <Button variant="outline" size="sm" className="h-7 px-2 text-xs" onClick={() => downloadLua(deobfOutput.replace(/\r\n/g, "\n"), "prometheus.deobfuscated.lua")} disabled={!deobfOutput.trim()}><Download /> Save</Button>
+                </div>
+              </div>
+              <Separator />
+              <div className="flex-1 space-y-2 overflow-auto p-3 text-xs">
+                {deobfStatus.length === 0 ? <p className="text-muted-foreground">Paste a supported Prometheus Lua script, then choose Deobfuscate.</p> : deobfStatus.map((item, index) => <p key={`${index}-${item}`} className={item.startsWith("Error:") || item.startsWith("Warning:") ? "text-destructive" : "text-muted-foreground"}>{item}</p>)}
+              </div>
+            </aside>
+          </section>
+        )}
       </main>
       <Toaster />
     </TooltipProvider>
