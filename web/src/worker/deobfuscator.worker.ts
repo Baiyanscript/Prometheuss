@@ -2,11 +2,12 @@
 // @ts-expect-error The deobfuscator is maintained as CommonJS source in the repository.
 import { deobfuscate, NotPrometheusError } from "../../../deobfuscator/src/index.js"
 
-self.onmessage = (event: MessageEvent<{ source: string }>) => {
-  const { source } = event.data
+self.onmessage = (event: MessageEvent<{ source: string; force?: boolean }>) => {
+  const { source, force = false } = event.data
   try {
     const result = deobfuscate(source, {
       name: "playground-input.lua",
+      detect: !force,
       onProgress: (progressEvent: string, data: { step?: string }) => {
         self.postMessage({ type: "progress", event: progressEvent, step: data.step || "processing" })
       },
@@ -16,9 +17,12 @@ self.onmessage = (event: MessageEvent<{ source: string }>) => {
       result: {
         ok: true,
         code: result.code,
-        notes: result.notes.map((note: { step?: string; message: string; count?: number }) =>
-          `${note.step || "deobfuscator"}: ${note.message}${note.count ? ` (${note.count})` : ""}`,
-        ),
+        notes: [
+          ...(force ? ["Automatic Prometheus detection was bypassed (Force mode)."] : []),
+          ...result.notes.map((note: { step?: string; message: string; count?: number }) =>
+            `${note.step || "deobfuscator"}: ${note.message}${note.count ? ` (${note.count})` : ""}`,
+          ),
+        ],
         warnings: result.warnings.map((warning: { step?: string; message: string }) =>
           `${warning.step || "deobfuscator"}: ${warning.message}`,
         ),

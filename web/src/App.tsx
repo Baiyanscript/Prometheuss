@@ -122,6 +122,7 @@ export default function App() {
   const [deobfSource, setDeobfSource] = useState("")
   const [deobfOutput, setDeobfOutput] = useState("")
   const [deobfStatus, setDeobfStatus] = useState<string[]>([])
+  const [deobfForce, setDeobfForce] = useState(false)
   const [source, setSource] = useState(initialSource)
   const [output, setOutput] = useState("")
   const [preset, setPreset] = useState<PresetName>("Medium")
@@ -138,6 +139,7 @@ export default function App() {
   const autoShareLoadedRef = useRef(false)
   const pendingWorkerRejectsRef = useRef(new Set<(error: Error) => void>())
   const deobfWorkerRef = useRef<Worker | null>(null)
+  const deobfFileInputRef = useRef<HTMLInputElement | null>(null)
 
   function rejectPendingWorkerRequests(message: string) {
     for (const reject of pendingWorkerRejectsRef.current) {
@@ -370,10 +372,33 @@ export default function App() {
     }
   }
 
+  async function loadDeobfuscatorFile(file?: File) {
+    if (!file) return
+    if (file.size > 5 * 1024 * 1024) {
+      toast.error("File is too large (maximum 5 MB).")
+      return
+    }
+    try {
+      const contents = await file.text()
+      setDeobfSource(contents)
+      setDeobfOutput("")
+      setDeobfStatus([`Loaded ${file.name} (${file.size.toLocaleString()} bytes).`])
+      toast.success("Lua file loaded")
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      setDeobfStatus([`Unable to read file: ${message}`])
+      toast.error("Unable to read file")
+    }
+  }
+
   async function deobfuscate() {
     if (isBusy) return
     if (!deobfSource.trim()) {
-      setDeobfStatus(["Paste a Prometheus-obfuscated Lua script first."])
+      setDeobfStatus(["Paste or load a Prometheus-obfuscated Lua script first."])
+      return
+    }
+    if (deobfSource.length > 5 * 1024 * 1024) {
+      setDeobfStatus(["Input is too large (maximum 5 MB)."])
       return
     }
 
@@ -385,16 +410,23 @@ export default function App() {
       deobfWorkerRef.current?.terminate()
       deobfWorkerRef.current = worker
       const result = await new Promise<{ ok: boolean; code?: string; error?: string; notes?: string[]; warnings?: string[] }>((resolve, reject) => {
+        const timeout = window.setTimeout(() => reject(new Error("Deobfuscation timed out after 90 seconds.")), WORKER_TIMEOUT_MS)
         worker.onmessage = (event: MessageEvent) => {
           const message = event.data
           if (message.type === "progress") {
-            setDeobfStatus((current) => [...current.slice(-5), `${message.step}: ${message.event}`])
+            const step = message.step || "processing"
+            const detail = message.event === "start" ? "started" : message.event === "end" ? "finished" : message.event
+            setDeobfStatus((current) => [...current.slice(-7), `${step}: ${detail}`])
           } else if (message.type === "result") {
+            window.clearTimeout(timeout)
             resolve(message.result)
           }
         }
-        worker.onerror = (event) => reject(new Error(event.message || "Deobfuscator worker failed."))
-        worker.postMessage({ source: deobfSource })
+        worker.onerror = (event) => {
+          window.clearTimeout(timeout)
+          reject(new Error(formatWorkerError(event)))
+        }
+        worker.postMessage({ source: deobfSource, force: deobfForce })
       })
       worker.terminate()
       deobfWorkerRef.current = null
@@ -770,14 +802,43 @@ export default function App() {
         </section>
         ) : (
           <section className="mx-auto grid min-h-0 w-full max-w-[1600px] flex-1 gap-3 overflow-hidden px-4 py-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_300px]">
-            <CodeEditor label="Obfuscated Lua input" value={deobfSource} onChange={setDeobfSource} className="max-h-[560px] xl:max-h-none" />
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+              <CodeEditor
+                label="Obfuscated Lua input"
+                value={deobfSource}
+                onChange={setDeobfSource}
+                className="max-h-[560px] xl:max-h-none"
+                actionButton={{
+                  label: "Load .lua",
+                  icon: <FileCode2 />,
+                  onClick: () => deobfFileInputRef.current?.click(),
+                }}
+              />
+              <input
+                ref={deobfFileInputRef}
+                type="file"
+                accept=".lua,.txt,text/plain"
+                className="hidden"
+                aria-label="Load Lua source file"
+                onChange={(event) => {
+                  void loadDeobfuscatorFile(event.currentTarget.files?.[0])
+                  event.currentTarget.value = ""
+                }}
+              />
+            </div>
             <CodeEditor label="Readable Lua output" value={deobfOutput} readOnly className="max-h-[560px] xl:max-h-none" />
             <aside className="flex min-h-0 min-w-0 max-h-[280px] flex-col overflow-hidden rounded-md border bg-card xl:max-h-none">
-              <div className="flex items-center justify-between gap-2 px-3 py-2 text-xs font-medium text-muted-foreground">
+              <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs font-medium text-muted-foreground">
                 <span>Deobfuscation</span>
-                <div className="flex gap-1">
+                <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-1.5" title="Skip automatic Prometheus detection for compatible forks. Parsing and deobfuscation checks still apply.">
+                    <Switch id="deobf-force" size="sm" checked={deobfForce} onCheckedChange={setDeobfForce} disabled={isBusy} />
+                    <Label htmlFor="deobf-force" className="text-xs">Force mode</Label>
+                  </div>
+                  <div className="flex gap-1">
                   <Button variant="outline" size="sm" className="h-7 px-2 text-xs" onClick={copyDeobfOutput} disabled={!deobfOutput.trim()}><Copy /> Copy</Button>
                   <Button variant="outline" size="sm" className="h-7 px-2 text-xs" onClick={() => downloadLua(deobfOutput.replace(/\r\n/g, "\n"), "prometheus.deobfuscated.lua")} disabled={!deobfOutput.trim()}><Download /> Save</Button>
+                  </div>
                 </div>
               </div>
               <Separator />
