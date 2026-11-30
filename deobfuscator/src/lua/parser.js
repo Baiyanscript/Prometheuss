@@ -107,7 +107,7 @@ class Parser {
   blockEnds() {
     const t = this.token;
     if (t.kind === TokenKind.Eof) return true;
-    return t.kind === TokenKind.Keyword && BLOCK_TERMINATORS.has(t.value);
+    return t.kind === TokenKind.Keyword && TERMINATORS.has(t.value);
   }
 
   parseStatement() {
