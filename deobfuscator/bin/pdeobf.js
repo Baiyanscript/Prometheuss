@@ -114,6 +114,14 @@ function main(argv) {
     return 3;
   }
 
+  if (!opts.quiet && result.vmAnalysis && result.vmAnalysis.primary) {
+    const vm = result.vmAnalysis.primary;
+    const slots = vm.operandSlots.length ? vm.operandSlots.join(', ') : 'unknown';
+    process.stderr.write(
+      `vm: ${vm.kind}; ${vm.opcodeCount} opcode handler(s); operand slots: ${slots}\n`,
+    );
+  }
+
   if (opts.stdout) {
     process.stdout.write(result.code);
   } else {

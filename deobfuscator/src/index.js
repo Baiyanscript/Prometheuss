@@ -4,6 +4,7 @@ const { parse } = require('./lua/parser');
 const { unparse } = require('./lua/unparse');
 const { Context, STEPS, run } = require('./pipeline');
 const { identify } = require('./detect/prometheus');
+const { analyzeVm } = require('./vm/analyze');
 
 class NotPrometheusError extends Error {
   constructor(report) {
@@ -37,6 +38,7 @@ function deobfuscate(source, options = {}) {
     stats: context.stats,
     context,
     detected: report,
+    vmAnalysis: analyzeVm(chunk),
   };
 }
 
@@ -52,4 +54,5 @@ module.exports = {
   ast: require('./lua/ast'),
   detect: require('./vm/detect').detect,
   liftVm: require('./vm/lift').liftVm,
+  analyzeVm,
 };

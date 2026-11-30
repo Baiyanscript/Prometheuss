@@ -18,3 +18,16 @@ node bin/pdeobf.js script.lua -o out.lua
 
 > requires node 16+
 
+
+
+## VM analysis
+
+The API result includes `vmAnalysis`. After the ordinary cleanup passes, it looks
+for register-based interpreters with numeric opcode dispatch and reports the
+opcode IDs, the instruction/opcode registers, shuffled operand slots, and
+best-effort handler classifications.
+
+This is analysis, not full devirtualization: reconstructing original Lua still
+requires decoding the serialized prototype/constant tables and translating the
+resulting bytecode control flow. The engine does not claim to recover original
+local variable names or exact source formatting.
