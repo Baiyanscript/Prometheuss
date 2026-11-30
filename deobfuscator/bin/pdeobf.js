@@ -7,8 +7,7 @@ const { deobfuscate, NotPrometheusError } = require('../src/index');
 
 const USAGE = `usage: pdeobf <input.lua> [options]
 
-  -o, --out <file>  write output to file (default: <input>.deobfuscated.lua)
-  --stdout    write output to standard output
+  -o <file>   write output to file
   --force     skip prometheus detection
   -q          don't print notes/warnings
   -h          show this message
@@ -34,10 +33,9 @@ function parseArgs(argv) {
       if (i >= argv.length) throw new Error(`${arg}: missing value`);
       return argv[i];
     };
-    if (arg === '-o' || arg === '--out' || arg === '--o') opts.out = next();
+    if (arg === '-o') opts.out = next();
     else if (arg === '--force') opts.force = true;
-    else if (arg === '--stdout') opts.stdout = true;
-    else if (arg === '-q' || arg === '--quiet') opts.quiet = true;
+    else if (arg === '-q') opts.quiet = true;
     else if (arg === '-h' || arg === '--help') opts.help = true;
     else if (arg.startsWith('-')) throw new Error(`unknown flag: ${arg}`);
     else rest.push(arg);
@@ -116,21 +114,30 @@ function main(argv) {
 
   if (!opts.quiet && result.vmAnalysis && result.vmAnalysis.primary) {
     const vm = result.vmAnalysis.primary;
-    const slots = vm.operandSlots.length ? vm.operandSlots.join(', ') : 'unknown';
     process.stderr.write(
-      `vm: ${vm.kind}; ${vm.opcodeCount} opcode handler(s); operand slots: ${slots}\n`,
+      `vm: ${vm.kind}; ${vm.opcodeCount} opcode handler(s); operand slots: ${vm.operandSlots.join(', ') || 'unknown'}\n`,
     );
+    const graph = result.vmAnalysis.prototypeGraph;
+    if (graph && graph.detected) {
+      process.stderr.write(
+        `prototype: ${graph.shardCount} shard(s), ${graph.tableCount} table(s), `
+        + `${graph.instructionCount} instruction(s), ${graph.cfg.blocks.length} CFG block(s), `
+        + `${graph.unresolvedConstants.length} unresolved constant(s)\n`,
+      );
+      for (const instruction of graph.instructions) {
+        process.stderr.write(
+          `  ${String(instruction.pc).padStart(3, '0')}  ${instruction.operation} `
+          + `${instruction.operands.map((value) => JSON.stringify(value)).join(', ')}\n`,
+        );
+      }
+    }
   }
 
-  if (opts.stdout) {
-    process.stdout.write(result.code);
+  if (opts.out) {
+    fs.writeFileSync(opts.out, result.code, 'latin1');
+    if (tty) process.stderr.write(`\n${C.bold}done${C.reset} → ${C.cyan}${opts.out}${C.reset}\n`);
   } else {
-    const output = opts.out || (() => {
-      const ext = path.extname(opts.input);
-      return ext ? opts.input.slice(0, -ext.length) + '.deobfuscated' + ext : opts.input + '.deobfuscated.lua';
-    })();
-    fs.writeFileSync(output, result.code, 'latin1');
-    process.stderr.write(`deobf: wrote ${output}\n`);
+    process.stdout.write(result.code);
   }
 
   return 0;

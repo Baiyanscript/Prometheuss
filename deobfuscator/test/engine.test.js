@@ -74,3 +74,24 @@ test('uploaded Prometheus VM payload exposes its 56-opcode interpreter', () => {
   assert.equal(operations.get(49), 'FORCHECK');
   assert.equal(operations.get(55), 'FORPREP');
 });
+
+
+test('Vmify shard decoder reconstructs prototype records, instruction stream, and CFG', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const source = fs.readFileSync(path.join(__dirname, 'fixtures', 'prometheus-vm.lua'), 'latin1');
+  const result = deobfuscate(source, { strict: true });
+  const graph = result.vmAnalysis.prototypeGraph;
+  assert.equal(graph.detected, true);
+  assert.equal(graph.shardCount, 5);
+  assert.equal(graph.tableCount, 15);
+  assert.equal(graph.rootTableId, 9);
+  assert.equal(graph.prototypeTableId, 12);
+  assert.equal(graph.instructionCount, 6);
+  assert.deepEqual(graph.instructions.map((instruction) => instruction.operation),
+    ['LOAD', 'GLOBAL', 'MOVE', 'CALL1', 'CLEARS', 'RETURN0']);
+  assert.equal(graph.cfg.blocks.length, 1);
+  assert.equal(graph.cfg.blocks[0].start, 1);
+  assert.equal(graph.cfg.blocks[0].end, 6);
+  assert.equal(graph.unresolvedConstants.length, 2);
+});

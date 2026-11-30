@@ -5,6 +5,7 @@ const { unparse } = require('./lua/unparse');
 const { Context, STEPS, run } = require('./pipeline');
 const { identify } = require('./detect/prometheus');
 const { analyzeVm } = require('./vm/analyze');
+const { decodePrototypeGraph } = require('./vm/prototypes');
 
 class NotPrometheusError extends Error {
   constructor(report) {
@@ -30,6 +31,9 @@ function deobfuscate(source, options = {}) {
   }
   if (unparsable) throw unparsable;
   const context = run(chunk, options);
+  context.resolve();
+  const vmAnalysis = analyzeVm(chunk);
+  vmAnalysis.prototypeGraph = decodePrototypeGraph(chunk, vmAnalysis.primary);
   return {
     code: context.source(),
     chunk,
@@ -38,7 +42,7 @@ function deobfuscate(source, options = {}) {
     stats: context.stats,
     context,
     detected: report,
-    vmAnalysis: analyzeVm(chunk),
+    vmAnalysis,
   };
 }
 
@@ -55,4 +59,5 @@ module.exports = {
   detect: require('./vm/detect').detect,
   liftVm: require('./vm/lift').liftVm,
   analyzeVm,
+  decodePrototypeGraph,
 };
