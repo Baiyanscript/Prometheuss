@@ -73,6 +73,12 @@ function run(context) {
       context.resolve();
     }
     changed += tidy(context, counters);
+    const cleanedBlocks = shapes.flatten(context.chunk);
+    if (cleanedBlocks) {
+      counters.blocks += cleanedBlocks;
+      changed += cleanedBlocks;
+      context.resolve();
+    }
     if (!changed) break;
   }
   const moves = PASSES.reduce((total, [name]) => total + counters[name], 0);

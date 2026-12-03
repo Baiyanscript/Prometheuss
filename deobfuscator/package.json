@@ -9,7 +9,8 @@
   },
   "scripts": {
     "deobf": "node bin/pdeobf.js",
-    "test": "node --test"
+    "test": "node test-integration.js",
+    "analyze:sample": "node test-integration.js"
   },
   "engines": {
     "node": ">=18"
