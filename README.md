@@ -213,37 +213,3 @@ lua cli.lua deobf ./obfuscated.lua
 
 See `doc/guides/cli-usage.md` for options and limitations. It targets supported
 Prometheus payloads; it is not a universal Lua deobfuscator.
-
-
-## LuauGhidra integration
-
-The web playground includes an optional local **LuauGhidra** deobfuscation backend.
-Start it together with the Vite app using the existing `luraph-server.cjs` API:
-
-```bash
-node luraph-server.cjs
-pnpm run web:dev
-```
-
-Choose **LuauGhidra Auto**, **LuauGhidra Luraph 14.x**, **LuauGhidra
-LuaObfuscator**, or **LuauGhidra MoonSec** in the Deobfuscation engine selector. Auto currently
-routes recognizable Luraph (`LPH_`) and LuaObfuscator markers; other formats
-should use their matching engine or the existing Prometheus/Luraph options.
-
-The integrated local engines are in `luau-ghidra/engines/`. Requirements:
-- Node.js 18+ for the Luraph Node drivers.
-- Python 3.10+ for the LuaObfuscator engine (`PYTHON_BIN` can override the Python executable).
-- The LuauGhidra Luraph engines need a Luau runtime. On Linux, run
-  `python build_luau.py` from the selected engine folder with git, CMake and a
-  C++ toolchain. The same builder is included in both Luraph engine folders.
-  On Windows, the CaoMod engine can download a stock runtime automatically;
-  the v15.1 engine needs its patched runtime built first.
-- MoonSec is wired through a small CLI adapter. Install its bundled dependencies
-  once with `npm ci` inside `luau-ghidra/engines/MoonSec-Deobfuscator` before use.
-
-This is a best-effort deobfuscation suite, not a universal decompiler. A successful
-run means the engine emitted output; review warnings and validate output syntax
-and behavior before using it. Do not execute untrusted scripts.
-
-LuauGhidra engine code retains its upstream licenses and attribution. See
-`luau-ghidra/engines/*/LICENSE` and the upstream project README.
