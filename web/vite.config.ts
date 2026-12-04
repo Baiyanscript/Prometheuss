@@ -16,6 +16,7 @@ export default defineConfig(({ command }) => {
   }
 
   return {
+    server: { proxy: { "/api": { target: "http://127.0.0.1:4179", changeOrigin: false } } },
     // Use repo base path for production/preview, but root path for local dev.
     // This keeps runtime asset URLs (including Wasm files loaded by dependencies)
     // valid in both environments.
