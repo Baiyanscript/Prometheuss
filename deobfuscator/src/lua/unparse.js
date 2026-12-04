@@ -177,18 +177,11 @@ class Printer {
       case Kind.Label:
         this.push(`::${node.name}::`);
         return;
-      case Kind.Do: {
-        let body = node.body;
-        while (body && body.statements && body.statements.length === 1
-          && body.statements[0].kind === Kind.Do) {
-          body = body.statements[0].body;
-        }
-        if (!body || !body.statements || body.statements.length === 0) return;
+      case Kind.Do:
         this.push('do');
-        this.indented(() => this.block(body));
+        this.indented(() => this.block(node.body));
         this.push('end');
         return;
-      }
       case Kind.While:
         this.push(`${this.after('while ', () => this.expression(node.condition))} do`);
         this.indented(() => this.block(node.body));

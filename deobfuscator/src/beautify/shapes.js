@@ -156,43 +156,21 @@ function opensNothing(block) {
 
 function flatten(chunk) {
   let flattened = 0;
-  for (let pass = 0; pass < 16; pass += 1) {
-    let passMoved = 0;
-    walk(chunk, {
-      enter(node) {
-        if (node.kind !== Kind.Block) return undefined;
-        const kept = [];
-        for (const statement of node.statements) {
-          if (statement.kind === Kind.Do) {
-            let inner = statement.body;
-            // Collapse redundant nested `do do ... end end`
-            while (inner && inner.statements && inner.statements.length === 1
-              && inner.statements[0].kind === Kind.Do) {
-              inner = inner.statements[0].body;
-              statement.body = inner;
-              passMoved += 1;
-            }
-            const stmts = (inner && inner.statements) || [];
-            // Drop empty `do end` tombstones completely
-            if (stmts.length === 0) {
-              passMoved += 1;
-              continue;
-            }
-            if (opensNothing(inner)) {
-              for (const one of stmts) kept.push(one);
-              passMoved += 1;
-              continue;
-            }
-          }
-          kept.push(statement);
-        }
-        node.statements = kept;
-        return undefined;
-      },
-    });
-    flattened += passMoved;
-    if (!passMoved) break;
-  }
+  walk(chunk, {
+    enter(node) {
+      if (node.kind !== Kind.Block) return undefined;
+      const kept = [];
+      for (const statement of node.statements) {
+        const inner = statement.kind === Kind.Do ? statement.body : null;
+        if (inner && opensNothing(inner)) {
+          for (const one of inner.statements || []) kept.push(one);
+          flattened += 1;
+        } else kept.push(statement);
+      }
+      node.statements = kept;
+      return undefined;
+    },
+  });
   return flattened;
 }
 
