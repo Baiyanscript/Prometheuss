@@ -123,6 +123,7 @@ export default function App() {
   const [deobfOutput, setDeobfOutput] = useState("")
   const [deobfStatus, setDeobfStatus] = useState<string[]>([])
   const [deobfForce, setDeobfForce] = useState(false)
+  const [deobfEngine, setDeobfEngine] = useState<"prometheus" | "luraph">("prometheus")
   const [source, setSource] = useState(initialSource)
   const [output, setOutput] = useState("")
   const [preset, setPreset] = useState<PresetName>("Medium")
@@ -404,8 +405,23 @@ export default function App() {
 
     setActiveJob("deobfuscate")
     setDeobfOutput("")
-    setDeobfStatus(["Starting deobfuscation…"])
+    setDeobfStatus([`Starting ${deobfEngine === "prometheus" ? "Prometheus" : "Luraph v15.1"} deobfuscation…`])
     try {
+      if (deobfEngine === "luraph") {
+        setDeobfStatus(["Sending source to local Luraph engine…", "VM tracing and lifting can take several minutes."])
+        const controller = new AbortController()
+        const timeout = window.setTimeout(() => controller.abort(), 10 * 60 * 1000)
+        let response: Response
+        try {
+          response = await fetch("/api/luraph", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ source: deobfSource }), signal: controller.signal })
+        } finally { window.clearTimeout(timeout) }
+        const result = await response.json() as { ok?: boolean; code?: string; error?: string; notes?: string[]; warnings?: string[] }
+        if (!response.ok || !result.ok) throw new Error(result.error || `Luraph backend returned HTTP ${response.status}`)
+        setDeobfOutput(result.code || "")
+        setDeobfStatus(["Luraph processing finished.", ...(result.notes || []), ...(result.warnings || []).map((warning) => `Warning: ${warning}`)])
+        toast.success("Luraph deobfuscation complete")
+        return
+      }
       const worker = new Worker(new URL("./worker/deobfuscator.worker.ts", import.meta.url), { type: "module" })
       deobfWorkerRef.current?.terminate()
       deobfWorkerRef.current = worker
@@ -830,20 +846,24 @@ export default function App() {
             <aside className="flex min-h-0 min-w-0 max-h-[280px] flex-col overflow-hidden rounded-md border bg-card xl:max-h-none">
               <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs font-medium text-muted-foreground">
                 <span>Deobfuscation</span>
-                <div className="flex items-center gap-2">
-                  <div className="flex items-center gap-1.5" title="Skip automatic Prometheus detection for compatible forks. Parsing and deobfuscation checks still apply.">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Select value={deobfEngine} onValueChange={(value) => setDeobfEngine(value as "prometheus" | "luraph")} disabled={isBusy}>
+                    <SelectTrigger className="h-7 w-[145px] text-xs" aria-label="Deobfuscator engine"><SelectValue /></SelectTrigger>
+                    <SelectContent><SelectItem value="prometheus">Prometheus</SelectItem><SelectItem value="luraph">Luraph v15.1</SelectItem></SelectContent>
+                  </Select>
+                  {deobfEngine === "prometheus" && <div className="flex items-center gap-1.5" title="Skip automatic Prometheus detection for compatible forks. Parsing and deobfuscation checks still apply.">
                     <Switch id="deobf-force" size="sm" checked={deobfForce} onCheckedChange={setDeobfForce} disabled={isBusy} />
                     <Label htmlFor="deobf-force" className="text-xs">Force mode</Label>
-                  </div>
+                  </div>}
                   <div className="flex gap-1">
                   <Button variant="outline" size="sm" className="h-7 px-2 text-xs" onClick={copyDeobfOutput} disabled={!deobfOutput.trim()}><Copy /> Copy</Button>
-                  <Button variant="outline" size="sm" className="h-7 px-2 text-xs" onClick={() => downloadLua(deobfOutput.replace(/\r\n/g, "\n"), "prometheus.deobfuscated.lua")} disabled={!deobfOutput.trim()}><Download /> Save</Button>
+                  <Button variant="outline" size="sm" className="h-7 px-2 text-xs" onClick={() => downloadLua(deobfOutput.replace(/\r\n/g, "\n"), `${deobfEngine}.deobfuscated.lua`)} disabled={!deobfOutput.trim()}><Download /> Save</Button>
                   </div>
                 </div>
               </div>
               <Separator />
               <div className="flex-1 space-y-2 overflow-auto p-3 text-xs">
-                {deobfStatus.length === 0 ? <p className="text-muted-foreground">Paste a supported Prometheus Lua script, then choose Deobfuscate.</p> : deobfStatus.map((item, index) => <p key={`${index}-${item}`} className={item.startsWith("Error:") || item.startsWith("Warning:") ? "text-destructive" : "text-muted-foreground"}>{item}</p>)}
+                {deobfStatus.length === 0 ? <p className="text-muted-foreground">Choose an engine, paste or load its supported Lua/Luau input, then choose Deobfuscate.</p> : deobfStatus.map((item, index) => <p key={`${index}-${item}`} className={item.startsWith("Error:") || item.startsWith("Warning:") ? "text-destructive" : "text-muted-foreground"}>{item}</p>)}
               </div>
             </aside>
           </section>
