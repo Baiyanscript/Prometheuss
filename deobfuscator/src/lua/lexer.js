@@ -172,11 +172,7 @@ class Lexer {
       if (value > 255) this.error('decimal escape out of range');
       return String.fromCharCode(value);
     }
-    // Obfuscators (including some Luraph payloads) may embed non-standard
-    // escapes such as \d or \s. Keep the escape verbatim instead of
-    // rejecting the entire source or silently dropping its backslash.
-    this.pos += 1;
-    return `\\${e}`;
+    return this.error(`invalid escape '\\${e}'`);
   }
 
   readNumber() {

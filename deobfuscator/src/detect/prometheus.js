@@ -61,14 +61,7 @@ function readString(raw, style, tally) {
       at += 2;
       continue;
     }
-    // Luraph and other obfuscators may use non-Lua escape pairs such as \\!.
-    // Treat these as opaque source bytes during signature detection instead of
-    // aborting the entire analysis with a Prometheus-specific syntax error.
-    if (!isDigit(next)) {
-      tally.literalExempt += 1;
-      at += 2;
-      continue;
-    }
+    if (!isDigit(next)) return { at, message: `invalid escape \\${next}` };
     if (!isDigit(raw[at + 2]) || !isDigit(raw[at + 3])) {
       return { at, message: 'short decimal escape' };
     }
