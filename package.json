@@ -7,12 +7,10 @@
     "web:dev": "pnpm run docs:build && pnpm --filter web dev",
     "web:build": "pnpm run docs:build && pnpm --filter web build",
     "web:preview": "pnpm run web:build && pnpm --filter web preview",
-    "web:test": "pnpm --filter web test",
-    "luraph:server": "node ./luraph-server.cjs",
-    "web:dev:with-luraph": "node ./scripts/dev-with-luraph.cjs"
+    "web:test": "pnpm --filter web test"
   },
   "dependencies": {
     "honkit": "^6.2.2",
     "pnpm": "^11.17.0"
   }
-}\n
+}
