@@ -31,6 +31,8 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Build web + docs
         run: pnpm run web:build
+      - name: Disable Jekyll processing for the Vite artifact
+        run: touch web/dist/.nojekyll
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
         with:
