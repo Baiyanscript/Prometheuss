@@ -408,15 +408,18 @@ export default function App() {
     setDeobfStatus([`Starting ${deobfEngine === "prometheus" ? "Prometheus" : "Luraph v15.1"} deobfuscation…`])
     try {
       if (deobfEngine === "luraph") {
-        setDeobfStatus(["Sending source to local Luraph engine…", "VM tracing and lifting can take several minutes."])
+        setDeobfStatus(["Sending source to Luraph API…", "VM tracing and lifting can take several minutes.", "If hosted on GitHub Pages, configure VITE_LURAPH_API_URL to your deployed backend URL."])
         const controller = new AbortController()
         const timeout = window.setTimeout(() => controller.abort(), 10 * 60 * 1000)
         let response: Response
         try {
-          response = await fetch("/api/luraph", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ source: deobfSource }), signal: controller.signal })
+          const configuredApi = (import.meta.env.VITE_LURAPH_API_URL as string | undefined)?.trim().replace(/\\/$/, "")
+          const apiUrl = configuredApi ? `${configuredApi}/api/luraph` : "/api/luraph"
+          response = await fetch(apiUrl, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ source: deobfSource }), signal: controller.signal })
         } finally { window.clearTimeout(timeout) }
         const result = await response.json() as { ok?: boolean; code?: string; error?: string; notes?: string[]; warnings?: string[] }
         if (!response.ok || !result.ok) throw new Error(result.error || `Luraph backend returned HTTP ${response.status}`)
+        if (!result.code) throw new Error("Luraph API responded successfully but returned no output code.")
         setDeobfOutput(result.code || "")
         setDeobfStatus(["Luraph processing finished.", ...(result.notes || []), ...(result.warnings || []).map((warning) => `Warning: ${warning}`)])
         toast.success("Luraph deobfuscation complete")
@@ -456,7 +459,10 @@ export default function App() {
       toast.success("Deobfuscation complete")
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
-      setDeobfStatus((current) => [...current, `Error: ${message}`])
+      const networkHint = deobfEngine === "luraph" && /failed to fetch|networkerror|load failed/i.test(message)
+        ? "Check VITE_LURAPH_API_URL, the backend /api/health endpoint, server uptime, and LURAPH_ALLOWED_ORIGIN (CORS). GitHub Pages itself cannot host the engine."
+        : ""
+      setDeobfStatus((current) => [...current, `Error: ${message}`, ...(networkHint ? [networkHint] : [])])
       toast.error("Deobfuscation failed")
     } finally {
       deobfWorkerRef.current?.terminate()

@@ -213,3 +213,17 @@ lua cli.lua deobf ./obfuscated.lua
 
 See `doc/guides/cli-usage.md` for options and limitations. It targets supported
 Prometheus payloads; it is not a universal Lua deobfuscator.
+
+
+## Hosted Luraph v15.1 API (GitHub Pages + Render)
+
+The GitHub Pages build is static; it cannot run the Python/Node Luraph engine itself.
+Deploy the API separately and point the frontend at its public service URL.
+
+1. Deploy this repository to Render using the included `render.yaml` Blueprint. The API Docker image builds the customized Luau runtime with `luraph-engine/build_luau.py`.
+2. After deployment, check `https://YOUR-RENDER-SERVICE.onrender.com/api/health`. It should return JSON with `ok: true`.
+3. In GitHub repository **Settings → Secrets and variables → Actions → Variables**, add `VITE_LURAPH_API_URL` with the API origin, e.g. `https://YOUR-RENDER-SERVICE.onrender.com` (no trailing slash).
+4. Re-run the **Deploy Web UI** workflow so Pages embeds that API URL into the frontend build.
+5. The frontend calls `VITE_LURAPH_API_URL + /api/luraph`. When the variable is empty, local development keeps using the Vite proxy at `/api/luraph`.
+
+The API allows CORS from the origin configured by `LURAPH_ALLOWED_ORIGIN`; the Blueprint defaults to `https://baiyanscript.github.io`. Set this to your actual Pages origin if different. Do not expose the API publicly without appropriate rate limits/authentication if you expect untrusted traffic: Luraph tracing is CPU-intensive and each request can run for up to 10 minutes. Render free instances may sleep and have limited CPU/RAM, so long VM-lifting jobs may need a paid or self-hosted service.

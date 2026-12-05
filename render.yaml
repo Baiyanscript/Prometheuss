@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: prometheus-luraph-api
+    runtime: docker
+    dockerfilePath: ./luraph-api.Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/health
+    envVars:
+      - key: LURAPH_ALLOWED_ORIGIN
+        value: https://baiyanscript.github.io
+      - key: PORT
+        value: 10000
