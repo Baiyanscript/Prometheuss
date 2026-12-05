@@ -16,8 +16,18 @@ if cmd == "pipeline":
         c = json.load(f)
 
     from obfuscators.base import Job
-    from obfuscators.luraph_v15 import driver
     import harness
+    _obf = str(c.get("obfuscator", "")).lower()
+    if "14.7" in _obf or "v14_7" in _obf:
+        from obfuscators.luraph_v14_7 import driver
+    elif "14.8" in _obf or "v14_8" in _obf:
+        from obfuscators.luraph_v14_8 import driver
+    elif "14.9" in _obf or "v14_9" in _obf:
+        from obfuscators.luraph_v14_9 import driver
+    elif "v14" in _obf:
+        from obfuscators.luraph_v14 import driver
+    else:
+        from obfuscators.luraph_v15 import driver
 
     class DummyArgs:
         DEFAULTS = {

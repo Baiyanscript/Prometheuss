@@ -419,8 +419,7 @@ def iter_nodes(n):
         curr = pop()
         if type(curr) is dict:
             yield curr
-            # list(): PyPy cannot reverse some dict-values views (RPython NotImplementedError)
-            for v in reversed(list(curr.values())):
+            for v in reversed(curr.values()):
                 t = type(v)
                 if t is dict or t is list:
                     stack.append(v)
@@ -575,8 +574,6 @@ class VMModel:
                 v = cap.get(c0["args"][0]["name"])
                 if v is not None:
                     return v
-        if not self.maker.get("args"):   # dispatch-local VMs: maker takes no args
-            return None
         return cap.get(self.maker["args"][0]["name"])
 
 def find_ctor_funcs(root):
@@ -1208,24 +1205,9 @@ class ProtoLifter:
             n = self.dump.shared.setdefault(v.lfid, len(self.dump.shared) + 1)
             return SharedFn(v, n)
         if isinstance(v, Buf):
-            data = bytes(v.data)
-            # A huge inlined buffer is the obfuscator's still-ENCRYPTED payload: it
-            # only appears when the real code never decrypted (a game-locked script
-            # run without the right game.GameId, so the loader is lifted instead of
-            # the payload). Emitting its megabytes of \xNN escapes doubles the file
-            # and is useless; leave a short placeholder that says what it is.
-            # 512 KB: an encrypted payload is the whole script's bytecode (MBs);
-            # a genuine inlined data buffer in real code is far smaller, so this
-            # never clips legitimate data.
-            cap = int(os.environ.get("DEOB_MAX_BUF", "524288"))
-            if len(data) > cap:
-                return Opaque("buffer",
-                    "buffer.create(%d) --[[ %d bytes of encrypted Luraph payload, NOT decrypted. "
-                    "This script is game-locked: its payload key mixes game.GameId, so re-run passing "
-                    "the real id (--cfg-json '{\"__superz_game_id\":N,\"__superz_place_id\":M}'). ]]"
-                    % (len(data), len(data)))
+
             t = self.new_temp()
-            self.emit(CallStmt(t, Global("buffer.fromstring"), Multi([Const(data)])))
+            self.emit(CallStmt(t, Global("buffer.fromstring"), Multi([Const(bytes(v.data))])))
             return TempVal(t, 1)
         if isinstance(v, Builtin) and v.fn is None:
 
@@ -1601,8 +1583,6 @@ class ProtoLifter:
                 raise Unsupported("symbolic key store into a concrete VM table")
             if id(obj) in self.proto_arrays:
                 if is_sym(v):
-                    if os.environ.get("DEVIRT_SYMSTORE"):
-                        print("[symstore] tid=%s key=%r v=%s" % (obj.tid, key, fmt_expr(v)[:300]), file=sys.stderr)
                     self.out.clear()
                     raise Unsupported("symbolic value store into proto array")
                 self.mutated = True
@@ -3163,9 +3143,7 @@ class Stepper:
                 self.last_written_val[k] = dict.get(acc, k)
         self.read_first |= acc.read_first
         self.written |= acc.written
-        # sorted(): these are sets of decl-location strings -- iterating them in hash
-        # order made the result depend on PYTHONHASHSEED (27 vs 242 unlifted blocks)
-        for k in sorted((self.read_first & self.written & self.sp_cands) - self.carry - self.not_carried - self.fixed_decls, key=str):
+        for k in (self.read_first & self.written & self.sp_cands) - self.carry - self.not_carried - self.fixed_decls:
             v = dict.get(acc, k)
             if k in self.lf.special or not (isinstance(v, int) and not isinstance(v, bool)):
                 self.not_carried.add(k)
@@ -3177,7 +3155,7 @@ class Stepper:
         # concrete VM objects, register reads, constants. Growing chains
         # (Bin/Index built from the temp's own previous value) would explode
         # the state space over loops, so they stay out.
-        for k in sorted((self.read_first & self.written) - self.sp_cands - self.carry - set(self.vreg_of) - self.not_carried - self.fixed_decls, key=str):
+        for k in (self.read_first & self.written) - self.sp_cands - self.carry - set(self.vreg_of) - self.not_carried - self.fixed_decls:
             v = dict.get(acc, k)
             lw = self.last_written_val.get(k, v)
             if self.lf.stack_base is None and isinstance(lw, Reg):
@@ -3192,7 +3170,7 @@ class Stepper:
                 self.carry.add(k)
                 self.new_carry = True
         if self.lf.stack_base is None:
-            for k in sorted(self.carry, key=str):
+            for k in list(self.carry):
                 lw = self.last_written_val.get(k)
                 if isinstance(lw, Reg) and lw.n not in self.lf.vreg_set:
                     self.carry.discard(k)
@@ -3748,8 +3726,7 @@ class Program:
                 self.vms[tag] = vm
                 self.ctors[id(vm)] = ctor
                 vm.src_lines = lines
-        self.dump.vm_names = {vm.maker["args"][0]["name"] for vm in self.vms.values()
-                              if vm.maker.get("args")} | {
+        self.dump.vm_names = {vm.maker["args"][0]["name"] for vm in self.vms.values()} | {
             vm.info["chain"][0]["args"][0]["name"] for vm in self.vms.values()
             if vm.info.get("chain") and vm.info["chain"][0].get("args")
         }
@@ -3785,8 +3762,7 @@ class Program:
             if mk is not None:
                 t = mk.decode("latin-1") if isinstance(mk, bytes) else str(mk)
                 vmk = self.vms.get(t)
-            st = cap.get(vmk.maker["args"][0]["name"]) if vmk is not None and isinstance(vmk.maker, dict) \
-                and vmk.maker.get("args") else None
+            st = cap.get(vmk.maker["args"][0]["name"]) if vmk is not None and isinstance(vmk.maker, dict) else None
             if isinstance(st, LTable):
                 self.dump.cap_by_state[st.tid] = cap
 
@@ -4161,21 +4137,10 @@ class FunctionLifter:
         self.prog = prog
         self.stats = {"functions": 0, "errors": 0, "fallbacks": 0}
         self.lifted = set()
-        self.lifted_tids = set()
-        self.active = set()     # protos being lifted right now (the real recursion guard)
 
     def lift(self, vm, vmobj, proto, upvals, upnames, depth=0, shared=None, init_facts=None):
-        self.active.add(id(proto))
-        try:
-            return self._lift(vm, vmobj, proto, upvals, upnames, depth, shared, init_facts)
-        finally:
-            self.active.discard(id(proto))
-
-    def _lift(self, vm, vmobj, proto, upvals, upnames, depth=0, shared=None, init_facts=None):
         self.stats["functions"] += 1
         self.lifted.add(id(proto))
-        if getattr(proto, "tid", None) is not None:
-            self.lifted_tids.add(proto.tid)
         prefix = REG_PREFIX[depth % len(REG_PREFIX)]
         cap = self.prog.dump.cap_by_self.get(proto.tid)
         if cap is None and proto.tid is not None:
@@ -4183,7 +4148,7 @@ class FunctionLifter:
             # so the child's capture holds it under that name (keyed by its
             # fresh upvalue table) -- adopt it when it really is this proto
             st = self.prog.dump.cap_by_state.get(proto.tid)
-            if st is not None and vm.maker.get("args"):
+            if st is not None:
                 k0 = st.get(vm.maker["args"][0]["name"])
                 if isinstance(k0, LTable) and k0.tid == proto.tid:
                     cap = st
@@ -4283,9 +4248,7 @@ class FunctionLifter:
             f = CG.FuncE(text.splitlines())
             f.captures = set(upnames.values())
             return f
-        # only a proto that is being lifted right now is recursion; one lifted earlier
-        # elsewhere (a callback created at several sites) is lifted again here, in place
-        if id(proto) in self.active:
+        if id(proto) in self.lifted:
             return CG.FuncE(["function(...) --[[ recursive proto ]] end"])
         capnames = getattr(c, "capnames", {})
         upnames = {}
@@ -4403,20 +4366,6 @@ def _vm_roots(prog):
     for _, lst in vms:
         lst.sort(key=lambda x: (x[0], x[1]))
 
-    # DEVIRT_ROOT_SEQ=<n>: lift the proto created n-th as the script root. A
-    # decrypted payload (game-locked v15.1) runs on the SAME VM maker as the
-    # anti-tamper loader, so the default "first proto of the last VM" misses it.
-    want = os.environ.get("DEVIRT_ROOT_SEQ")
-    if want:
-        for tag, lst in vms:
-            hit = [x for x in lst if str(x[0]) == want]
-            if hit:
-                lst.remove(hit[0])
-                lst.insert(0, hit[0])
-                payload = tag
-                vms.sort(key=lambda kv: kv[0] == payload)
-                return vms, payload
-
     rc = prog.dump.raw.get("root_callee")
     for tag, lst in vms:
         hit = [x for x in lst if rc is not None and str(x[1]) == str(rc)]
@@ -4430,164 +4379,9 @@ def _vm_roots(prog):
 
 def program_roots(prog):
     """[(tag, pid, cap)] of the root protos lift_program lifts, in order."""
-    roots = auto_roots(prog) if auto_active() else []
-    if roots:
-        return [(None, r["key"], r["cap"]) for r in roots]
     vms, payload = _vm_roots(prog)
     loaders = bool(os.environ.get("DEVIRT_LOADERS"))
     return [(tag, lst[0][1], lst[0][2]) for tag, lst in vms if tag == payload or loaders]
-
-def payload_extra_roots(vms, payload):
-    """[(seq, pid, cap)] lifted after the root under DEVIRT_ALL_FROM, in order.
-    DEVIRT_ALL_VMS: also sibling VM instances the payload spins up.
-    DEVIRT_EXTRA_SEQS=47,52: specific closures created before <seq> to lift too
-    (e.g. the UI builder of a sibling VM created just before the payload root)."""
-    all_from = os.environ.get("DEVIRT_ALL_FROM")
-    if not all_from or payload is None:
-        return []
-    lo = int(all_from)
-    all_vms = bool(os.environ.get("DEVIRT_ALL_VMS"))
-    extra_seqs = {s.strip() for s in os.environ.get("DEVIRT_EXTRA_SEQS", "").split(",") if s.strip()}
-    out = []
-    for tag, lst in vms:
-        if tag != payload and not all_vms and not extra_seqs:
-            continue
-        for seq, pid, cap in sorted(lst, key=lambda x: (x[0], str(x[1]))):
-            if str(seq) in extra_seqs:
-                pass
-            elif seq < lo or (tag != payload and not all_vms):
-                continue
-            out.append((seq, pid, cap))
-    return out
-
-def auto_active():
-    """Automatic payload roots (the default): off when a root is given by hand."""
-    return os.environ.get("DEVIRT_AUTO", "1") != "0" and not os.environ.get("DEVIRT_ROOT_SEQ") \
-        and not os.environ.get("DEVIRT_ALL_FROM") and not os.environ.get("DEVIRT_LOADERS")
-
-_BOOT_SEQS = []     # creation numbers of Luraph's bootstrap functions (walked once per file)
-
-def auto_roots(prog):
-    """The script's root candidates, found from the dump alone (any v15.1 file):
-
-    * the function created FIRST is Luraph's own bootstrap (the run starts in
-      it: anti-tamper, environment checks, decryption); it and everything its
-      closure instructions create are not part of the script (one walk, cached
-      for the later constant rounds);
-    * every other captured function that ran (entered functions get a numeric
-      id in the dump, the others a "t" one) is a candidate, in creation order:
-      the lift/walk takes them in that order and skips the ones an earlier
-      root already reached, so the roots are the functions no other function
-      creates -- the main function Luraph's bootstrap deserializes, a payload
-      a loader decrypts and runs (game-locked scripts, Coquette-style
-      loaders), a separate VM, a loose closure.
-    -> [{"seq", "key", "cap"}] in creation order."""
-    dump = prog.dump
-    caps = []
-    for key, cap in dump.protos.items():
-        if cap.get("__maker") is None:
-            continue
-        try:
-            vm = prog.vm_of(cap)
-            proto = vm.proto_of(cap)
-        except Unsupported:
-            continue
-        if proto is None or getattr(proto, "tid", None) is None:
-            continue
-        caps.append((cap.get("__seq") or 0, str(key), cap, vm, proto))
-    caps.sort(key=lambda x: (x[0], x[1]))
-    if len(caps) < 2:
-        return []
-    boot = set(_BOOT_SEQS)
-    if not boot or caps[0][0] not in boot:
-        t0 = time.time()
-        pkey = {tid: ",".join(str(x) for x in p) for tid, p in dump.paths().items()}
-        res = PathResolver(dump)
-        seq_of = {c[4].tid: c[0] for c in caps}
-        owned = set()
-        _, _, cap0, vm0, proto0 = caps[0]
-        vmobj = vm0.vmobj_of(cap0)
-        # the walk must leave no trace: the bootstrap's constants are not wanted
-        # and the runtime functions it meets are not the script's
-        saved = (dump.fetcher, dict(dump.shared), dict(dump.misses))
-        dump.fetcher = None
-        todo = [(vm0, proto0)]
-        while todo:
-            v, p = todo.pop()
-            if p.tid in owned:
-                continue
-            owned.add(p.tid)
-            try:
-                ent = _walk_one(prog, v, vmobj, p, pkey)
-            except Exception:
-                continue
-            kids = [res.get(c) if isinstance(c, str) else c for c in ent["children"]]
-            kvms = [prog.vms.get(t) or _JIT_TAGGED.get(t) or v for t in ent.get("child_vms") or [None] * len(kids)]
-            todo += [(kv, c) for c, kv in zip(kids, kvms)
-                     if isinstance(c, LTable) and getattr(c, "tid", None) is not None]
-        dump.fetcher = saved[0]
-        dump.shared.clear()
-        dump.shared.update(saved[1])
-        dump.misses.clear()
-        dump.misses.update(saved[2])
-        boot = {seq_of[t] for t in owned if t in seq_of}
-        _BOOT_SEQS[:] = sorted(boot)
-        if os.environ.get("DEVIRT_DEBUG") or os.environ.get("DEVIRT_TIMING"):
-            sys.stderr.write("[*] Luraph bootstrap: %d functions from #%s (%.1fs)\n"
-                             % (len(boot), caps[0][0], time.time() - t0))
-    # functions that never ran: Luraph's if created before the script started
-    # (the first non-bootstrap function that ran), the script's after it -- a
-    # callback nobody fired that no lifted code creates (code3: 18 of them)
-    first = next((s for s, k, _, _, _ in caps if s not in boot and not k.startswith("t")), None)
-    if first is None:
-        return []
-    return [{"seq": s, "key": k, "cap": c} for s, k, c, _, _ in caps
-            if s not in boot and (s > first or not k.startswith("t"))]
-
-def _lift_auto(prog, fl, roots):
-    """auto_roots -> lines: each candidate no earlier root reached is lifted
-    as a root; the biggest is the script body, the others (a second payload,
-    functions the script made at run time that no lifted code creates) are
-    local functions declared before it."""
-    blocks = []
-    for r in roots:
-        cap = r["cap"]
-        try:
-            vm = prog.vm_of(cap)
-            proto = vm.proto_of(cap)
-        except Unsupported:
-            continue
-        if proto is None or id(proto) in fl.lifted or proto.tid in fl.lifted_tids:
-            continue
-        n0 = fl.stats["functions"]
-        try:
-            lines = fl.lift(vm, vm.vmobj_of(cap), proto, UpList(), {}, 0)
-        except Exception as ex:          # keep going: one bad function must not lose the rest
-            blocks.append((r["seq"], 0, ["-- function created %s-th: not lifted: %s" % (r["seq"], ex)], ""))
-            continue
-        blocks.append((r["seq"], fl.stats["functions"] - n0, lines, ", ".join(fl.params)))
-    if not blocks:
-        return None
-    if os.environ.get("DEVIRT_DEBUG") or os.environ.get("DEVIRT_TIMING"):
-        sys.stderr.write("[*] script roots: %s\n" % ", ".join("#%s (%d functions)" % (b[0], b[1]) for b in blocks))
-    main = max(blocks, key=lambda b: (b[1], -b[0]))
-    out = []
-    for b in blocks:
-        if b is main:
-            continue
-        if not b[1]:
-            out += [""] + b[2]
-            continue
-        out.append("")
-        out.append("-- function created %s-th by the script at run time" % b[0])
-        out.append("local function payload_fn_%s(%s)" % (b[0], b[3]))
-        out += ["\t" + l for l in b[2]]
-        out.append("end")
-    out.append("")
-    params = [p.strip() for p in main[3].split(",") if p.strip() and p.strip() != "..."]
-    if params:
-        out.append("local %s = ..." % ", ".join(params))
-    return out + main[2]
 
 def lift_program(source, protos_path, chunk_paths=(), fetch=None):
     """The root proto of every VM -> Luau text (plus stats and constant requests)."""
@@ -4600,12 +4394,6 @@ def lift_program(source, protos_path, chunk_paths=(), fetch=None):
     vms, payload = _vm_roots(prog)
     payload_pid = None
 
-    roots = auto_roots(prog) if auto_active() else []
-    if roots:
-        auto_out = _lift_auto(prog, fl, roots)
-        if auto_out is not None:
-            out = auto_out
-            vms = []
     loaders = bool(os.environ.get("DEVIRT_LOADERS"))
     for tag, lst in vms:
         _, pid, cap = lst[0]          
@@ -4643,37 +4431,6 @@ def lift_program(source, protos_path, chunk_paths=(), fetch=None):
         out.append("")
     if payload_pid is not None:
         out.append("return vm_root_%s(...)" % payload_pid)
-
-    # DEVIRT_ALL_FROM=<seq>: a decrypted payload starts several independent
-    # top-level closures (pcall'd modules, task.spawn bodies) that the root
-    # never references as constants. Lift every captured proto of the payload
-    # VM created at/after <seq> that no earlier lift reached, as its own block.
-    all_from = os.environ.get("DEVIRT_ALL_FROM")
-    if all_from and payload is not None:
-        extra = 0
-        for seq, pid, cap in payload_extra_roots(vms, payload):
-                try:
-                    vm = prog.vm_of(cap)
-                    proto = vm.proto_of(cap)
-                except Unsupported:
-                    continue
-                if proto is None or id(proto) in fl.lifted or \
-                        (getattr(proto, "tid", None) is not None and proto.tid in fl.lifted_tids):
-                    continue
-                vmobj = vm.vmobj_of(cap)
-                try:
-                    lines = fl.lift(vm, vmobj, proto, UpList(), {}, 0)
-                except Exception as ex:          # keep going: one bad proto must not lose the rest
-                    out.append("-- payload proto #%s (created %s-th): not lifted: %s" % (pid, seq, ex))
-                    out.append("")
-                    continue
-                extra += 1
-                out.append("")
-                out.append("-- payload closure created %s-th (proto #%s)" % (seq, pid))
-                out.append("local function payload_fn_%s(%s)" % (seq, ", ".join(fl.params)))
-                out += ["\t" + l for l in lines]
-                out.append("end")
-        sys.stderr.write("[*] DEVIRT_ALL_FROM=%s: %d extra top-level payload closures lifted\n" % (all_from, extra))
 
     shared = []
     for n in sorted(prog.dump.shared.values()):
@@ -4833,17 +4590,6 @@ def collect_requests(source, protos_path, chunk_paths=(), cache=None, fetch=None
     dump.fetcher = fetch
     dump.extra_patches = (bw, tw)
     todo = []
-    # the DEVIRT_ALL_FROM closures lift_program adds after the root: walked
-    # last (bottom of the stack), so the root and its closures go first as there
-    vms, payload = _vm_roots(prog)
-    for seq, pid, cap in reversed(payload_extra_roots(vms, payload)):
-        try:
-            vm = prog.vm_of(cap)
-            proto = vm.proto_of(cap)
-        except Unsupported:
-            continue
-        if proto is not None:
-            todo.append((vm, vm.vmobj_of(cap), proto))
     for tag, pid, cap in reversed(program_roots(prog)):
         try:
             vm = prog.vm_of(cap)

@@ -45,3 +45,21 @@ def render(text, args, preamble=True):
 def status_line(body):
     status = body.splitlines()[0] if body else ""
     print("[*] " + status.lstrip("- "), file=sys.stderr)
+
+
+def strip_output_header(content):
+    """Remove leading boilerplate comment lines from deobfuscated output.
+
+    Mirrors the cleanup that deob.js (v15.1) applies to every result file
+    so that all engines produce equally clean output across versions.
+    """
+    import re
+    return re.sub(
+        r'^(?:\s*--(?:[ \t]*(?:Deobfuscated(?:\s+(?:by|in|with))?|'
+        r'Detected obfuscation|Local names are inferred|source:|'
+        r'NOTE: reconstructed|during the trace|yeah this ran at runtime|'
+        r'not gonna be full|Luraph v\d|Devirtualized with)[^\n]*\n?|'
+        r'\s*\n))+',
+        '',
+        content,
+    )

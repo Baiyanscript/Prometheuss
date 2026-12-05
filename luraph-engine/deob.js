@@ -8,6 +8,35 @@ const driver = require('./src/driver');
 
 const SUPPORTED_EXTENSIONS = ['.lua', '.luau'];
 
+const LURAPH_PLUGINS = ['luraph_v14_7', 'luraph_v14_8', 'luraph_v14_9', 'luraph_v14', 'luraph_v15'];
+
+// Which Luraph family's VM mapper actually finds interpreter dispatch loops in
+// this file? Used when the header/shape heuristics found nothing (a stripped or
+// mangled header must not turn a real Luraph script into a trace-only job), and
+// to pick the other family when the first one produced no lift.
+function probeFamilies(source, workdir) {
+  const found = [];
+  const probe = path.join(workdir, '_probe.luau');
+  try {
+    fs.writeFileSync(probe, source, 'latin1');
+    for (const [name, modPath] of [['luraph_v14_9', './src/vmmap14'], ['luraph_v15', './src/vmmap']]) {
+      try {
+        const m = require(modPath);
+        const root = m.loadAst(probe);
+        const n = m.findDispatchers(root).length;
+        if (n > 0) found.push({ name, dispatchers: n });
+      } catch (e) { /* not parseable / no mapper match: not this family */ }
+    }
+  } finally {
+    try { fs.unlinkSync(probe); } catch (e) {}
+  }
+  return found.sort((a, b) => b.dispatchers - a.dispatchers);
+}
+
+function otherFamily(name) {
+  return name === 'luraph_v15' ? 'luraph_v14_9' : 'luraph_v15';
+}
+
 function parseArgs(argv) {
   const args = {
     inputs: [],
@@ -34,6 +63,7 @@ function parseArgs(argv) {
     if (a === '--detect') { args.detect = true; }
     else if (a === '--plugin') { args.plugin = argv[++i]; }
     else if (a === '--no-devirt') { args.noDevirt = true; }
+    else if (a === '--no-engine-fallback') { args.noEngineFallback = true; }
     else if (a === '--no-hooks') { args.noHooks = true; }
     else if (a === '--no-fold') { args.noFold = true; }
     else if (a === '--debug') { args.debug = true; }
@@ -144,12 +174,29 @@ async function processFile(absInput, args) {
     plugin = detectModule.byName(args.plugin); // force a plugin (e.g. v14.x headers score 0.3)
     confidence = 1.0;
   } else {
-    ({ plugin, confidence } = detectModule.detect(source));
+    ({ plugin, confidence } = detectModule.detect(source.replace(/^\xEF\xBB\xBF/, '')));
   }
 
   if (args.detect) {
     console.log(`${path.basename(absInput)}\t${plugin.name}\t${confidence.toFixed(2)}\t${plugin.label}`);
     return;
+  }
+
+  if (plugin.name === 'generic' && !args.plugin) {
+    // detection found no header or fingerprint: ask the mappers before settling for a trace
+    const os0 = require('os');
+    const tmp0 = fs.mkdtempSync(path.join(os0.tmpdir(), 'deobf_probe_'));
+    try {
+      const fam = probeFamilies(source, tmp0);
+      if (fam.length) {
+        plugin = detectModule.byName(fam[0].name);
+        confidence = 0.5;
+        process.stderr.write(`[*] no Luraph header found, but the VM structure matches ${plugin.label} ` +
+          `(${fam[0].dispatchers} dispatch loop(s)); using it\n`);
+      }
+    } finally {
+      try { fs.rmSync(tmp0, { recursive: true, force: true }); } catch (e) {}
+    }
   }
 
   process.stderr.write(`[*] obfuscator: ${plugin.label} (detected, ${confidence.toFixed(2)})\n`);
@@ -171,12 +218,13 @@ async function processFile(absInput, args) {
   fs.mkdirSync(path.dirname(path.resolve(final)), { recursive: true });
 
   try {
-    const fixed = detectModule.restoreHeaderNewline(source);
+    // a UTF-8 BOM in front of the code is not valid Luau; drop it (and split a header that ran into the code)
+    const fixed = detectModule.restoreHeaderNewline(source.replace(/^\xEF\xBB\xBF/, ''));
     let jobSource = source;
     let sourcePath = absInput;
 
     if (fixed !== source) {
-      process.stderr.write('[*] header comment ran into the code: split it\n');
+      process.stderr.write('[*] normalized the input (BOM removed / header comment ran into the code)\n');
       jobSource = fixed;
       sourcePath = path.join(workdir || outdir, path.basename(absInput) + '.src.lua');
       fs.writeFileSync(sourcePath, fixed, 'latin1');
@@ -193,16 +241,64 @@ async function processFile(absInput, args) {
         'Luarmor whitelist client detected — devirtualization/tracing not applicable. ' +
         'Use tools/luarmor_probe.py to classify and split loader vs payload.'
       );
-    } else if (plugin.name === 'luraph_v15') {
+    } else if (
+      plugin.name === 'luraph_v15' ||
+      plugin.name === 'luraph_v14' ||
+      plugin.name === 'luraph_v14_7' ||
+      plugin.name === 'luraph_v14_8' ||
+      plugin.name === 'luraph_v14_9'
+    ) {
       result = await driver.run(job);
     } else {
       result = await driver.runGeneric(job);
     }
 
+    // The first engine family only produced a trace: if the header was not an
+    // exact match (or the file was routed by structure), the other family's
+    // mapper may be the right one. Costs one more trace run, only on failure.
+    const isLuraph = LURAPH_PLUGINS.includes(plugin.name);
+    const gotTrace = result && !/\.devirt\.luau$|\.loadstring_recovered\.lua$/.test(result);
+    // an exact header (confidence 1.0) already fixes the family; only a guessed one is retried
+    if (isLuraph && gotTrace && confidence < 1.0 && !args.noDevirt && !args.plugin && !args.noEngineFallback) {
+      const alt = detectModule.byName(otherFamily(plugin.name));
+      process.stderr.write(`[*] ${plugin.label} gave no devirtualized output; trying ${alt.label}\n`);
+      try {
+        const job2 = new Job(absInput, jobSource, args, tracePath, args.debug, alt.label);
+        job2.sourcePath = sourcePath;
+        const result2 = await driver.run(job2);
+        if (result2 && fs.existsSync(result2) && /\.(devirt\.luau|loadstring_recovered\.lua)$/.test(result2)) result = result2;
+      } catch (e) {
+        process.stderr.write(`[!] ${alt.label} attempt failed: ${e.message || e}\n`);
+      }
+    }
+
     if (final && result && fs.existsSync(result)) {
       let content = fs.readFileSync(result, 'utf8');
-      content = content.replace(/^(\s*--(?:[ \t]*(?:Deobfuscated by|Detected obfuscation|Local names are inferred|source:|NOTE: reconstructed|during the trace)[^\n]*\n?|\s*\n))+/, '');
+      content = content.replace(/^(\s*--(?:[ \t]*(?:Deobfuscated(?:\s+(?:by|in|with))?|Detected obfuscation|Local names are inferred|source:|NOTE: reconstructed|during the trace|yeah this ran at runtime|not gonna be full|Luraph v\d|Devirtualized with)[^\n]*\n?|\s*\n))+/, '');
       fs.writeFileSync(final, content, 'utf8');
+
+      // v4: run sl_post.py for trace-only outputs (devirt outputs are post-processed
+      // directly in the Python pipeline; this covers --no-devirt and fallback traces)
+      if (args.noDevirt || !result.endsWith('.devirt.luau')) {
+        try {
+          const { execFileSync } = require('child_process');
+          const { getPythonBin } = require('./src/pyenv');
+          const pythonBin = getPythonBin();
+          const slPostPy = path.join(__dirname, 'core', 'sl_post.py');
+          if (fs.existsSync(slPostPy)) {
+            const runner = `
+import sys
+sys.path.insert(0, r'${path.join(__dirname, 'core').replace(/\\/g, '\\\\')}')
+import sl_post
+sl_post.process_file(sys.argv[1])
+`;
+            execFileSync(pythonBin, ['-c', runner, final], { stdio: 'inherit' });
+          }
+        } catch (e) {
+          process.stderr.write(`[!] sl_post pass failed (continuing): ${e.message}\n`);
+        }
+      }
+
       process.stderr.write(`[+] result: ${final}\n`);
       return final;
     }

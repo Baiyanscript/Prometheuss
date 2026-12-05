@@ -2,12 +2,49 @@
 
 const fs = require('fs');
 const path = require('path');
-const vmmap = require('./vmmap');
+let vmmap = require('./vmmap');
 const harness = require('./harness');
 const trace = require('./traceout');
 const tidy = require('./tidy');
 
 const SPIN_CHECKS = 24;
+
+// Lift engines tried in order for one trace. The v14.7/14.8/14.9 engines are
+// strict (they refuse a partial lift); the plain v14 engine is the lenient one
+// (v15 walker + v14 mapper) and often still lifts what the strict one gives up on.
+function liftEngines(label) {
+  const l = label || '';
+  if (/v14\.\d/i.test(l)) return [l, 'Luraph v14'];
+  return [l];
+}
+
+// A lifted file is a result only if it holds code; unresolved markers and
+// calls of nil are how a misread VM shows up.
+function liftQuality(text) {
+  let code = 0, marks = 0;
+  for (const raw of text.split('\n')) {
+    const t = raw.trim();
+    if (!t) continue;
+    if (t.startsWith('--')) {
+      if (/unresolved native\/runtime closure|unresolved Luraph runtime helper|^-- VM .* not lifted|could not recover this block|devirt: /.test(t)) marks++;
+      continue;
+    }
+    code++;
+  }
+  const nilCalls = (text.match(/\(nil\)\(/g) || []).length;
+  const lines = text.split('\n').length;
+  const broken = code === 0 || (nilCalls >= 50 && nilCalls * 100 >= lines);
+  // higher is better; a lift full of unresolved markers loses to a cleaner one
+  return { code, marks, nilCalls, broken, score: code - 25 * marks - 10 * nilCalls };
+}
+
+function looksObfuscated(src) {
+  try { return require('./detect').detect(src).confidence >= 0.5; } catch (e) { return false; }
+}
+
+const TRACE_NOTE =
+  '-- NOTE: this is NOT the original source. Devirtualization did not complete, so what follows is a\n' +
+  '-- runtime behaviour trace: the calls the script made while it ran in a fake environment.\n';
 
 function patchChunk(src, tmpdir, chunkTag) {
   const p = path.join(tmpdir, `_chunk_${harness.chunkKey(src)}.luau`);
@@ -26,13 +63,18 @@ async function run(job) {
   const { args } = job;
   const devirtOn = !args.noDevirt;
   let source = job.source;
+  vmmap = /v14/i.test(job.obfuscator || '') ? require('./vmmap14') : require('./vmmap');
 
   let patched;
+  let hooksFailed = null;
   try {
     patched = args.noHooks ? source : vmmap.patchEntries(source, job.sourcePath, harness.chunkKey(source));
   } catch (e) {
-    process.stderr.write(`[!] AST parse failed: ${e.message}\n`);
-    throw e;
+    // No instrumentation means no captured protos (so nothing to lift), but the
+    // script can still be traced: do that instead of failing the whole file.
+    process.stderr.write(`[!] could not instrument the VM (${e.message}); tracing without lifting\n`);
+    hooksFailed = e.message;
+    patched = source;
   }
 
   let spin = true;
@@ -47,6 +89,7 @@ async function run(job) {
   let body = null;
   let trapped = null;
   let cfg = null;
+  let degraded = 0;
 
   for (let attempt = 1; attempt <= args.maxRuns; attempt++) {
     cfg = {
@@ -59,7 +102,7 @@ async function run(job) {
     if (args.inputText) cfg.input_text = args.inputText;
     if (args.preludeFile) cfg.prelude = require('fs').readFileSync(args.preludeFile, 'latin1');
     if (args.noFold) cfg.fold = false;
-    if (spin) cfg.spin = SPIN_CHECKS;
+    if (spin) cfg.spin = degraded ? Math.max(4, SPIN_CHECKS >> (degraded + 1)) : SPIN_CHECKS;
     if (args.cfgJson) Object.assign(cfg, args.cfgJson);
 
     process.stderr.write(`[*] tracing ${job.input} (run ${attempt})...\n`);
@@ -67,6 +110,18 @@ async function run(job) {
     body = res.body;
 
     if (!body) {
+      // A run that timed out (or died) leaves nothing to lift. Retry with a
+      // shorter script-time budget and a tighter spin watchdog so the runtime
+      // ends the script itself and still reports what it captured.
+      const why = (res.err || '').trim().split('\n').pop() || 'no output';
+      if (degraded < 1) {     // one retry only: each failed attempt costs a full timeout
+        degraded++;
+        args.budget = Math.max(5, Math.min(Math.floor(args.budget / 2), Math.floor(args.timeout / 3)));
+        process.stderr.write(`[!] trace run failed (${why.slice(0, 160)}); ` +
+          `retrying once with a ${args.budget}s script budget\n`);
+        attempt--;      // a failed run is not one of the anti-tamper reruns
+        continue;
+      }
       runner.finish();
       throw new Error(res.err || 'Trace failed without output');
     }
@@ -129,8 +184,10 @@ async function run(job) {
   const notes = skip.length ? [`anti-tamper trap functions disabled: ${skip.map(p => '#' + p).join(', ')}`] : [];
   const text = trace.header(job.input, notes) + body;
 
-  function writeTrace() {
-    job.write(job.tracePath, tidy.tidy(text, { preamble: !args.keepPreamble }));
+  function writeTrace(reason) {
+    let out = tidy.tidy(text, { preamble: !args.keepPreamble });
+    if (reason) out = TRACE_NOTE + '-- reason: ' + String(reason).replace(/\s+/g, ' ').slice(0, 300) + '\n\n' + out;
+    job.write(job.tracePath, out);
   }
 
   if (!devirtOn && !job.debug) {
@@ -140,6 +197,7 @@ async function run(job) {
   if (strings) job.write(job.path('.strings.txt'), strings);
 
   const dpath = job.path('.devirt.luau');
+  let liftBest = null;
   if (protosJson) {
     const ppath = job.path('.protos.json');
     if (protosJson.startsWith('error:')) {
@@ -176,9 +234,49 @@ async function run(job) {
             executor: args.executor || 'Wave',
           },
         };
-        // Python stage: several candidates in parallel (PyPy + fixed hash seeds),
-        // best result kept -- see src/parallel.js. DEOB_KEEP_CFG=1 keeps the inputs.
-        await require('./parallel').runCandidates(cfgData, job);
+        const cfgPath = job.path('.cfg.json');
+        fs.writeFileSync(cfgPath, JSON.stringify(cfgData), 'utf8');
+
+        const { execFileSync } = require('child_process');
+        const { getPythonBin } = require('./pyenv');
+        const pythonBin = getPythonBin();
+        const bridgePy = path.join(__dirname, 'devirt_bridge.py');
+        const coreDir = path.join(__dirname, '..', 'core');
+        // Try each lift engine on the same trace; keep the best result. A clean
+        // lift stops the chain, a broken or partial one moves on to the next.
+        const engines = liftEngines(job.obfuscator);
+        try {
+          for (let i = 0; i < engines.length; i++) {
+            cfgData.obfuscator = engines[i];
+            fs.writeFileSync(cfgPath, JSON.stringify(cfgData), 'utf8');
+            try {
+              execFileSync(pythonBin, [bridgePy, 'pipeline', cfgPath], {
+                env: Object.assign({}, process.env, { PYTHONPATH: coreDir }),
+                stdio: 'inherit',
+              });
+            } catch (e) {
+              process.stderr.write(`[!] ${engines[i]} lift process failed: ${String(e.message).split('\n')[0]}\n`);
+            }
+            if (!fs.existsSync(dpath)) {
+              if (i + 1 < engines.length) process.stderr.write(`[*] ${engines[i]} produced nothing; trying ${engines[i + 1]}\n`);
+              continue;
+            }
+            const text = fs.readFileSync(dpath, 'utf8');
+            const q = liftQuality(text);
+            if (!liftBest || (!q.broken && (liftBest.q.broken || q.score > liftBest.q.score))) {
+              liftBest = { label: engines[i], text, q };
+            }
+            if (!q.broken && q.marks === 0) break;
+            if (i + 1 < engines.length) {
+              process.stderr.write(`[*] ${engines[i]} lift is ${q.broken ? 'broken' : 'partial (' + q.marks + ' unresolved)'}; ` +
+                `trying ${engines[i + 1]}\n`);
+              try { fs.unlinkSync(dpath); } catch (e) {}
+            }
+          }
+        } finally {
+          try { fs.unlinkSync(cfgPath); } catch (e) {}
+        }
+        if (liftBest) fs.writeFileSync(dpath, liftBest.text, 'utf8');
       }
     }
   }
@@ -186,22 +284,42 @@ async function run(job) {
   runner.finish();
   trace.statusLine(body);
 
+  let failReason = hooksFailed ? `could not instrument the VM (${hooksFailed})` : 'devirtualization produced no output';
+
   if (devirtOn && fs.existsSync(dpath)) {
     const lifted = fs.readFileSync(dpath, 'utf8');
-    const nilCalls = (lifted.match(/\(nil\)\(/g) || []).length;
-    const lines = lifted.split('\n').length;
-    if (nilCalls < 50 || nilCalls * 100 < lines) {
+    const q = liftQuality(lifted);
+    if (!q.broken) {
+      if (q.marks > 0) {
+        process.stderr.write(`[!] partial devirtualization: ${q.marks} function(s) could not be recovered ` +
+          `(marked "unresolved" in the output)\n`);
+        fs.writeFileSync(dpath,
+          `-- NOTE: partially devirtualized: ${q.marks} function(s) could not be recovered and are marked "unresolved".\n` +
+          lifted, 'utf8');
+      }
+      process.stderr.write('[result] kind=devirt' + (q.marks ? ' partial=' + q.marks : '') + '\n');
       return dpath;
     }
-    process.stderr.write(`[!] the devirtualized output is broken (${nilCalls} calls of nil); writing behaviour trace instead\n`);
-    if (!job.debug) { try { fs.unlinkSync(dpath); } catch {} }
-    writeTrace();
-    return job.tracePath;
+    failReason = `the devirtualized output is broken (${q.nilCalls} calls of nil, ${q.code} code lines)`;
+    process.stderr.write(`[!] ${failReason}\n`);
+    if (!job.debug) { try { fs.unlinkSync(dpath); } catch (e) {} }
+  } else if (devirtOn) {
+    process.stderr.write(`[!] ${failReason}\n`);
   }
 
   if (devirtOn) {
-    process.stderr.write('[!] devirtualization produced no output; writing behaviour trace\n');
-    if (!fs.existsSync(job.tracePath)) writeTrace();
+    // A plain-source loadstring() the script made is the real next layer: better than a trace.
+    const plain = Object.entries(rawChunks).reverse().find(([, src]) => src && src.trim() && !looksObfuscated(src));
+    if (plain) {
+      const rpath = job.path('.loadstring_recovered.lua');
+      job.write(rpath, '-- Recovered from a runtime-intercepted loadstring() (devirtualization did not complete)\n' +
+        `-- chunk: ${plain[0]}, ${Buffer.byteLength(plain[1], 'latin1')} bytes\n\n` + plain[1], 'latin1');
+      process.stderr.write('[result] kind=loadstring-payload\n');
+      return rpath;
+    }
+    writeTrace(failReason);
+    process.stderr.write('[result] kind=trace reason=' + failReason.replace(/\s+/g, '_') + '\n');
+    return job.tracePath;
   }
   return job.tracePath;
 }

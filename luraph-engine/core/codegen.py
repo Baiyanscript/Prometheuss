@@ -1453,16 +1453,8 @@ class Renderer:
         if isinstance(e, Pseudo):
             return "%s_%d" % (e.name, e.depth)
         if isinstance(e, Global):
-            if e.name == "_ENV":
-                return "getfenv()"
-            if all(seg and IDENT.match(seg) and seg not in LUA_KEYWORDS for seg in e.name.split(".")):
-                return e.name
-            # a global whose name is not a valid (dotted) identifier -- e.g. a
-            # mis-resolved asset-url / opaque string ("rbxassetid://...", "|").
-            # Render a safe access so the output stays parseable: an invalid
-            # token here cascades (the naming/local-function passes re-parse the
-            # output and drop the whole function, failing the devirt).
-            return "getfenv()[%s]" % quote(e.name.encode("latin-1"))
+
+            return "getfenv()" if e.name == "_ENV" else e.name
         if isinstance(e, Upval):
             return self.names.get(("up", e.idx), "upv%d" % e.idx if isinstance(e.idx, int)
                                   else "upv%d_%d" % e.idx)

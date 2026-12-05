@@ -49,8 +49,8 @@ def _normalize(n):
 
 
 def load_ast(path):
-    exe = os.path.join(BIN_DIR, "luau-ast.exe" if os.name == "nt" else "luau-ast")
-    r = subprocess.run([exe, path], capture_output=True)
+    import harness     # shared locator (bin/ variants, LURAPH_BIN_DIR, PATH)
+    r = harness.run_luau_ast(path)
     errs = r.stderr.decode("latin-1").strip().splitlines()
     if r.returncode != 0 or (errs and errs[0].startswith("Parse errors")):
         raise SyntaxError("not valid Luau (%s)" % (errs[1].strip() if len(errs) > 1 else "luau-ast exit %#x"
@@ -449,6 +449,11 @@ def _outer_captures(info):
         idx += 1
         out.append({"decl": key, "name": name, "field": "__venv%d" % idx})
     return out
+
+
+def __getattr__(name):
+    from obfuscators.luraph_v15 import vmmap as _v15
+    return getattr(_v15, name)
 
 
 if __name__ == "__main__":
