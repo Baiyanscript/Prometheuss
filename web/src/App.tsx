@@ -847,10 +847,10 @@ export default function App() {
               <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs font-medium text-muted-foreground">
                 <span>Deobfuscation</span>
                 <div className="flex flex-wrap items-center gap-2">
-                  <Select value={deobfEngine} onValueChange={(value) => setDeobfEngine(value as "prometheus" | "luraph")} disabled={isBusy}>
-                    <SelectTrigger className="h-7 w-[145px] text-xs" aria-label="Deobfuscator engine"><SelectValue /></SelectTrigger>
+                  <div className="flex items-center gap-2"><Label className="text-xs font-semibold text-foreground">Engine:</Label><Select value={deobfEngine} onValueChange={(value) => setDeobfEngine(value as "prometheus" | "luraph")} disabled={isBusy}>
+                    <SelectTrigger className="h-8 w-[190px] text-sm" aria-label="Deobfuscation engine"><SelectValue placeholder="Select engine" /></SelectTrigger>
                     <SelectContent><SelectItem value="prometheus">Prometheus</SelectItem><SelectItem value="luraph">Luraph v15.1</SelectItem></SelectContent>
-                  </Select>
+                  </Select></div>
                   {deobfEngine === "prometheus" && <div className="flex items-center gap-1.5" title="Skip automatic Prometheus detection for compatible forks. Parsing and deobfuscation checks still apply.">
                     <Switch id="deobf-force" size="sm" checked={deobfForce} onCheckedChange={setDeobfForce} disabled={isBusy} />
                     <Label htmlFor="deobf-force" className="text-xs">Force mode</Label>
