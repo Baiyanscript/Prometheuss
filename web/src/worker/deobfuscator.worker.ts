@@ -5,6 +5,14 @@ import { deobfuscate, NotPrometheusError } from "../../../deobfuscator/src/index
 self.onmessage = (event: MessageEvent<{ source: string; force?: boolean }>) => {
   const { source, force = false } = event.data
   try {
+    if (typeof source !== "string" || source.length === 0) {
+      throw new Error("No Lua source was received by the deobfuscation worker.")
+    }
+    self.postMessage({
+      type: "progress",
+      event: "start",
+      step: `worker received ${source.length.toLocaleString()} characters`,
+    })
     const result = deobfuscate(source, {
       name: "playground-input.lua",
       detect: !force,

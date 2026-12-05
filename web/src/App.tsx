@@ -413,7 +413,7 @@ export default function App() {
         const timeout = window.setTimeout(() => controller.abort(), 10 * 60 * 1000)
         let response: Response
         try {
-          const configuredApi = (import.meta.env.VITE_LURAPH_API_URL as string | undefined)?.trim().replace(/\/$/, "")
+          const configuredApi = (import.meta.env.VITE_LURAPH_API_URL as string | undefined)?.trim().replace(/\\/$/, "")
           const apiUrl = configuredApi ? `${configuredApi}/api/luraph` : "/api/luraph"
           response = await fetch(apiUrl, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ source: deobfSource }), signal: controller.signal })
         } finally { window.clearTimeout(timeout) }
@@ -443,7 +443,14 @@ export default function App() {
         }
         worker.onerror = (event) => {
           window.clearTimeout(timeout)
-          reject(new Error(formatWorkerError(event)))
+          const detail = formatWorkerError(event)
+          reject(new Error(
+            `${detail}\\nWorker may have terminated unexpectedly (possible memory exhaustion, browser/WASM runtime failure, or a fatal worker exception). Input size: ${new TextEncoder().encode(deobfSource).byteLength.toLocaleString()} bytes. Try a smaller sample or inspect the browser DevTools Console for the worker's original error.`,
+          ))
+        }
+        worker.onmessageerror = () => {
+          window.clearTimeout(timeout)
+          reject(new Error("Worker message could not be deserialized. The worker may have crashed or returned an invalid message."))
         }
         worker.postMessage({ source: deobfSource, force: deobfForce })
       })
