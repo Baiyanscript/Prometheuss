@@ -413,7 +413,7 @@ export default function App() {
         const timeout = window.setTimeout(() => controller.abort(), 10 * 60 * 1000)
         let response: Response
         try {
-          const configuredApi = (import.meta.env.VITE_LURAPH_API_URL as string | undefined)?.trim().replace(/\\/$/, "")
+          const configuredApi = (import.meta.env.VITE_LURAPH_API_URL as string | undefined)?.trim().replace(/\/$/, "")
           const apiUrl = configuredApi ? `${configuredApi}/api/luraph` : "/api/luraph"
           response = await fetch(apiUrl, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ source: deobfSource }), signal: controller.signal })
         } finally { window.clearTimeout(timeout) }
